@@ -6,7 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -69,20 +69,20 @@ func run(ctx context.Context, cancel context.CancelFunc, httpPort int, dataDir s
 	return 0
 }
 
-func initializeLogger(logFile string) (*log.Logger, closeFunc, error) {
-	genericCloseFunc := func() error { return nil }
+func initializeLogger(logFile string) (*slog.Logger, closeFunc, error) {
+	closeFunc := func() error { return nil }
+	writers := []io.Writer{os.Stderr}
 
 	if logFile != "" {
 		file, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
 		if err != nil {
-			return nil, genericCloseFunc, fmt.Errorf("failed to open log file: %w", err)
+			return nil, closeFunc, fmt.Errorf("failed to open log file: %w", err)
 		}
 
 		bufferedFile := bufio.NewWriterSize(file, 8192)
+		writers = append(writers, bufferedFile)
 
-		multiWriter := io.MultiWriter(bufferedFile, os.Stderr)
-
-		closeFunc := func() error {
+		closeFunc = func() error {
 			if err := bufferedFile.Flush(); err != nil {
 				file.Close()
 				return fmt.Errorf("failed to flush log buffer: %w", err)
@@ -94,8 +94,10 @@ func initializeLogger(logFile string) (*log.Logger, closeFunc, error) {
 
 			return nil
 		}
-		return log.New(multiWriter, "", log.LstdFlags), closeFunc, nil
 	}
 
-	return log.New(os.Stderr, "", log.LstdFlags), genericCloseFunc, nil
+	multiWriters := io.MultiWriter(writers...)
+	logger := slog.New(slog.NewTextHandler(multiWriters, nil))
+
+	return logger, closeFunc, nil
 }
