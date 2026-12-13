@@ -5,7 +5,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -44,7 +43,7 @@ func run(ctx context.Context, cancel context.CancelFunc, httpPort int, dataDir s
 
 	st, err := store.New(dataDir, logger)
 	if err != nil {
-		logger.Printf("failed to create store: %v\n", err)
+		logger.Error("Failed to create store", slog.String("error", err.Error()))
 		return 1
 	}
 	s := newServer(*st, httpPort, cancel, logger)
@@ -58,12 +57,13 @@ func run(ctx context.Context, cancel context.CancelFunc, httpPort int, dataDir s
 	defer cancel()
 
 	if err := s.shutdown(shutdownCtx); err != nil {
-		logger.Printf("failed to shutdown server: %v\n", err)
+		// logger.Error(fmt.Sprintf("failed to shutdown server: %v\n", err))
+		logger.Error("failed to shutdown server", slog.String("error", err.Error()))
 		return 1
 	}
-	logger.Println("Linko is shutting down")
+	logger.Debug("Linko is shutting down")
 	if serverErr != nil {
-		logger.Printf("server error: %v\n", serverErr)
+		logger.Error("server error", slog.String("error", serverErr.Error()))
 		return 1
 	}
 	return 0
@@ -71,7 +71,17 @@ func run(ctx context.Context, cancel context.CancelFunc, httpPort int, dataDir s
 
 func initializeLogger(logFile string) (*slog.Logger, closeFunc, error) {
 	closeFunc := func() error { return nil }
-	writers := []io.Writer{os.Stderr}
+
+	var handlers []slog.Handler
+
+	slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+	})
+
+	handlers = append(handlers,
+		slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+			Level: slog.LevelDebug,
+		}))
 
 	if logFile != "" {
 		file, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
@@ -80,7 +90,6 @@ func initializeLogger(logFile string) (*slog.Logger, closeFunc, error) {
 		}
 
 		bufferedFile := bufio.NewWriterSize(file, 8192)
-		writers = append(writers, bufferedFile)
 
 		closeFunc = func() error {
 			if err := bufferedFile.Flush(); err != nil {
@@ -94,10 +103,14 @@ func initializeLogger(logFile string) (*slog.Logger, closeFunc, error) {
 
 			return nil
 		}
+
+		handlers = append(handlers,
+			slog.NewJSONHandler(bufferedFile, &slog.HandlerOptions{
+				Level: slog.LevelInfo,
+			}))
 	}
 
-	multiWriters := io.MultiWriter(writers...)
-	logger := slog.New(slog.NewTextHandler(multiWriters, nil))
+	logger := slog.New(slog.NewMultiHandler(handlers...))
 
 	return logger, closeFunc, nil
 }
