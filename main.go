@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
+	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -11,6 +14,8 @@ import (
 
 	"boot.dev/linko/internal/store"
 )
+
+type closeFunc func() error
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -25,12 +30,24 @@ func main() {
 }
 
 func run(ctx context.Context, cancel context.CancelFunc, httpPort int, dataDir string) int {
-	st, err := store.New(dataDir)
+	logger, closeFunc, err := initializeLogger(os.Getenv("LINKO_LOG_FILE"))
 	if err != nil {
-		log.Printf("failed to create store: %v\n", err)
+		fmt.Fprintf(os.Stderr, "failed to initialize logger: %v\n", err)
 		return 1
 	}
-	s := newServer(*st, httpPort, cancel)
+	defer func() {
+		err := closeFunc()
+		if err != nil {
+			fmt.Errorf("failed to close logger: %w", err)
+		}
+	}()
+
+	st, err := store.New(dataDir, logger)
+	if err != nil {
+		logger.Printf("failed to create store: %v\n", err)
+		return 1
+	}
+	s := newServer(*st, httpPort, cancel, logger)
 	var serverErr error
 	go func() {
 		serverErr = s.start()
@@ -41,13 +58,44 @@ func run(ctx context.Context, cancel context.CancelFunc, httpPort int, dataDir s
 	defer cancel()
 
 	if err := s.shutdown(shutdownCtx); err != nil {
-		log.Printf("failed to shutdown server: %v\n", err)
+		logger.Printf("failed to shutdown server: %v\n", err)
 		return 1
 	}
-	log.Println("Linko is shutting down")
+	logger.Println("Linko is shutting down")
 	if serverErr != nil {
-		log.Printf("server error: %v\n", serverErr)
+		logger.Printf("server error: %v\n", serverErr)
 		return 1
 	}
 	return 0
+}
+
+func initializeLogger(logFile string) (*log.Logger, closeFunc, error) {
+	genericCloseFunc := func() error { return nil }
+
+	if logFile != "" {
+		file, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
+		if err != nil {
+			return nil, genericCloseFunc, fmt.Errorf("failed to open log file: %w", err)
+		}
+
+		bufferedFile := bufio.NewWriterSize(file, 8192)
+
+		multiWriter := io.MultiWriter(bufferedFile, os.Stderr)
+
+		closeFunc := func() error {
+			if err := bufferedFile.Flush(); err != nil {
+				file.Close()
+				return fmt.Errorf("failed to flush log buffer: %w", err)
+			}
+
+			if err := file.Close(); err != nil {
+				return fmt.Errorf("failed to close log file: %w", err)
+			}
+
+			return nil
+		}
+		return log.New(multiWriter, "", log.LstdFlags), closeFunc, nil
+	}
+
+	return log.New(os.Stderr, "", log.LstdFlags), genericCloseFunc, nil
 }
